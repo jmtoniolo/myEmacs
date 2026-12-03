@@ -195,7 +195,54 @@ truncate (code) -> visual-line (word-wrapped prose) -> plain wrap -> truncate."
 ;;ivy for help with M-x commands
 (use-package ivy
   :ensure t
-  :config (ivy-mode t))
+  :config
+  (ivy-mode t)
+  ;; Keep Ivy from getting confused by //wsl$/<distro>/ (and other UNC) paths on Windows.
+  (when jmt/windows-p
+    (defun jmt/unc-share-root (path)
+      "Return the //server/share/ prefix of PATH if it is a UNC path, else nil."
+      (when (and (stringp path)
+                 (string-match "\\`\\(//[^/]+/[^/]+\\)\\(?:/\\|\\'\\)" path))
+        (concat (match-string 1 path) "/")))
+
+    (define-advice ivy--magic-file-doubleslash-directory (:around (orig-fn) jmt/unc-root)
+      (or (jmt/unc-share-root ivy--directory)
+          (funcall orig-fn)))
+
+    (define-advice ivy--handle-directory (:around (orig-fn input) jmt/unc-root)
+      (or (and (string= input "/")
+               (jmt/unc-share-root ivy--directory))
+          (funcall orig-fn input)))
+
+    (define-advice ivy--parent-dir (:around (orig-fn filename) jmt/unc-root)
+      (if (and (stringp filename)
+               (string-match-p "\\`//[^/]+/[^/]+/?\\'" filename))
+          (jmt/unc-share-root filename)
+        (funcall orig-fn filename)))
+
+    (define-advice ivy--sorted-files (:around (orig-fn dir) jmt/unc-root)
+      (let ((seq (funcall orig-fn dir)))
+        (if (and (stringp dir)
+                 (string-match-p "\\`//[^/]+/[^/]+/\\'" dir))
+            (delete "../" seq)
+          seq)))
+
+    ;; `read-file-name-default' calls `minibuffer-maybe-quote-filename', which
+    ;; turns `//wsl$/...' into `//wsl$$/...'. Unquote `$$' before `ivy-read'
+    ;; checks `file-directory-p' on :initial-input, otherwise Ivy falls back to
+    ;; `preselect' and opens in the parent directory.
+    (define-advice ivy-read (:filter-args (args) jmt/unquote-dollar-in-file-init)
+      (let ((collection (nth 1 args))
+            (plist (nthcdr 2 args)))
+        (if (memq collection '(read-file-name-internal ffap-read-file-or-url-internal))
+            (let ((init (plist-get plist :initial-input)))
+              (if (and (stringp init) (string-match-p "\\$\\$" init))
+                  (cl-list* (nth 0 args) collection
+                            (plist-put (copy-sequence plist)
+                                       :initial-input
+                                       (ivy--string-replace "$$" "$" init)))
+                args))
+          args)))))
 
 ;;===================================================================
 ;; tramp for remote editing
